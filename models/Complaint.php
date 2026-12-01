@@ -1,0 +1,22 @@
+<?php
+declare(strict_types=1);
+require_once __DIR__.'/../helpers/Database.php';
+
+final class Complaint
+{
+    public function create(array $d): int {
+        $db=Database::connection(); $code='CRIME-'.date('Y').'-'.strtoupper(bin2hex(random_bytes(4)));
+        $st=$db->prepare('INSERT INTO complaints(complaint_code,citizen_id,category_id,title,description,incident_address,latitude,longitude,incident_at,status,priority) VALUES(?,?,?,?,?,?,?,?,?,\'pending\',?)');
+        $st->execute([$code,$d['citizen_id'],$d['category_id'],$d['title'],$d['description'],$d['incident_address'],$d['latitude'],$d['longitude'],$d['incident_at'],$d['priority']]);
+        return (int)$db->lastInsertId();
+    }
+    public function forCitizen(int $id): array { $st=Database::connection()->prepare('SELECT c.*,cat.name category_name,s.name station_name FROM complaints c JOIN crime_categories cat ON cat.id=c.category_id LEFT JOIN police_stations s ON s.id=c.station_id WHERE citizen_id=? ORDER BY c.created_at DESC'); $st->execute([$id]); return $st->fetchAll(); }
+    public function forOfficer(int $id): array { $st=Database::connection()->prepare('SELECT c.*,cat.name category_name,u.name citizen_name FROM complaints c JOIN crime_categories cat ON cat.id=c.category_id JOIN users u ON u.id=c.citizen_id WHERE assigned_officer_id=? ORDER BY c.created_at DESC'); $st->execute([$id]); return $st->fetchAll(); }
+    public function all(string $status='',string $search=''): array { $sql='SELECT c.*,cat.name category_name,u.name citizen_name,o.name officer_name,s.name station_name FROM complaints c JOIN crime_categories cat ON cat.id=c.category_id JOIN users u ON u.id=c.citizen_id LEFT JOIN users o ON o.id=c.assigned_officer_id LEFT JOIN police_stations s ON s.id=c.station_id'; $p=[]; $where=[]; if($status){$where[]='c.status=?';$p[]=$status;} if($search){$where[]='(c.complaint_code LIKE ? OR c.title LIKE ? OR u.name LIKE ?)';$p[]='%'.$search.'%';$p[]='%'.$search.'%';$p[]='%'.$search.'%';} if($where)$sql.=' WHERE '.implode(' AND ', $where); $sql.=' ORDER BY c.created_at DESC'; $st=Database::connection()->prepare($sql);$st->execute($p);return $st->fetchAll(); }
+    public function find(int $id): ?array { $st=Database::connection()->prepare('SELECT c.*,cat.name category_name,u.name citizen_name,u.email citizen_email,o.name officer_name,s.name station_name FROM complaints c JOIN crime_categories cat ON cat.id=c.category_id JOIN users u ON u.id=c.citizen_id LEFT JOIN users o ON o.id=c.assigned_officer_id LEFT JOIN police_stations s ON s.id=c.station_id WHERE c.id=?'); $st->execute([$id]); $row=$st->fetch();return $row?:null; }
+    public function assign(int $id,?int $officer,?int $station): bool { $st=Database::connection()->prepare('UPDATE complaints SET assigned_officer_id=?,station_id=? WHERE id=?');return $st->execute([$officer,$station,$id]); }
+    public function updateStatus(int $id,string $status,?string $remarks,int $changedBy): bool { $db=Database::connection();$old=$this->find($id);$db->beginTransaction();try{$st=$db->prepare('UPDATE complaints SET status=?,rejection_reason=? WHERE id=?');$st->execute([$status,$status==='rejected'?($remarks??'Rejected'):null,$id]);$st=$db->prepare('INSERT INTO case_status_history(complaint_id,changed_by,old_status,new_status,remarks) VALUES(?,?,?,?,?)');$st->execute([$id,$changedBy,$old['status']??null,$status,$remarks]);$db->commit();return true;}catch(Throwable $e){$db->rollBack();throw $e;} }
+    public function addNote(int $id,int $officer,string $note): bool { $st=Database::connection()->prepare('INSERT INTO case_notes(complaint_id,officer_id,note) VALUES(?,?,?)');return $st->execute([$id,$officer,$note]); }
+    public function categories(): array { return Database::connection()->query('SELECT * FROM crime_categories WHERE is_active=1 ORDER BY name')->fetchAll(); }
+    public function stats(): array { $db=Database::connection();return ['total'=>(int)$db->query('SELECT COUNT(*) FROM complaints')->fetchColumn(),'pending'=>(int)$db->query("SELECT COUNT(*) FROM complaints WHERE status='pending'")->fetchColumn(),'investigation'=>(int)$db->query("SELECT COUNT(*) FROM complaints WHERE status='under_investigation'")->fetchColumn(),'resolved'=>(int)$db->query("SELECT COUNT(*) FROM complaints WHERE status IN ('resolved','closed')")->fetchColumn(),'categories'=>$db->query('SELECT cat.name,COUNT(c.id) total FROM crime_categories cat LEFT JOIN complaints c ON c.category_id=cat.id GROUP BY cat.id,cat.name')->fetchAll()]; }
+}
